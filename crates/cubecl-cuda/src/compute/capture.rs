@@ -11,7 +11,9 @@ use crate::compute::stream::Stream;
 use cubecl_environment::backtrace::BackTrace;
 use cubecl_server::command::GraphDriver;
 use cubecl_server::server::ServerError;
-use cudarc::driver::sys::{CUgraph, CUgraphExec, CUgraphNode, CUresult, CUstream};
+use cudarc::driver::sys::{
+    CUgraph, CUgraphExec, CUgraphNode, CUresult, CUstream, CUstreamCaptureStatus,
+};
 
 /// An instantiated CUDA executable graph, destroyed on drop, or a no-op for an
 /// empty recording that enqueued no device work.
@@ -106,11 +108,20 @@ unsafe fn instantiate_recording(
     doomed: Option<ServerError>,
 ) -> Result<Executable, ServerError> {
     unsafe {
+        // Read before closing: a failed end no longer tells an invalidated
+        // capture (an unsafe call while it recorded) from one never begun.
+        let status = capture_status(sys);
         let mut graph: CUgraph = std::ptr::null_mut();
-        checked(
-            "cuStreamEndCapture",
-            cudarc::driver::sys::cuStreamEndCapture(sys, &mut graph),
-        )?;
+        let ended = cudarc::driver::sys::cuStreamEndCapture(sys, &mut graph);
+        if let Err(err) = ended.result() {
+            return Err(ServerError::Generic {
+                reason: format!(
+                    "cuStreamEndCapture failed: {err} (stream capture before the call: {})",
+                    capture_state(status)
+                ),
+                backtrace: BackTrace::capture(),
+            });
+        }
         if let Some(doomed) = doomed {
             cudarc::driver::sys::cuGraphDestroy(graph);
             return Err(doomed);
@@ -228,9 +239,54 @@ unsafe fn count_memory_nodes(graph: CUgraph, num_nodes: usize) -> usize {
 /// # Errors
 ///
 /// [`ServerError::Generic`] naming the entry point and what the driver said.
+/// The capture state of `sys`, or `None` when the driver cannot report it.
+///
+/// # Safety
+///
+/// `sys` must be a valid CUDA stream.
+unsafe fn capture_status(sys: CUstream) -> Option<CUstreamCaptureStatus> {
+    let mut status = CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE;
+    // SAFETY: `sys` is a valid stream and `status` outlives the call.
+    let queried = unsafe { cudarc::driver::sys::cuStreamIsCapturing(sys, &mut status) };
+    queried.result().ok().map(|()| status)
+}
+
+/// How a failed end of capture names the state the stream was in.
+fn capture_state(status: Option<CUstreamCaptureStatus>) -> &'static str {
+    match status {
+        Some(CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_ACTIVE) => "active",
+        Some(CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_INVALIDATED) => "invalidated",
+        Some(CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE) => "not capturing",
+        None => "unknown",
+    }
+}
+
 fn checked(op: &str, status: CUresult) -> Result<(), ServerError> {
     status.result().map_err(|err| ServerError::Generic {
         reason: format!("{op} failed: {err}"),
         backtrace: BackTrace::capture(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_end_names_the_capture_state() {
+        use CUstreamCaptureStatus::*;
+        assert_eq!(
+            capture_state(Some(CU_STREAM_CAPTURE_STATUS_INVALIDATED)),
+            "invalidated"
+        );
+        assert_eq!(
+            capture_state(Some(CU_STREAM_CAPTURE_STATUS_ACTIVE)),
+            "active"
+        );
+        assert_eq!(
+            capture_state(Some(CU_STREAM_CAPTURE_STATUS_NONE)),
+            "not capturing"
+        );
+        assert_eq!(capture_state(None), "unknown");
+    }
 }
