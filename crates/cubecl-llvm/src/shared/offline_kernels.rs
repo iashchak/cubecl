@@ -402,6 +402,32 @@ pub(crate) fn relay_kernel(wait: Wait) -> impl CubeKernel {
     )
 }
 
+/// One `dp4a` per unit: a packed four-byte dot product accumulated into a word.
+#[cfg(feature = "nvptx")]
+#[cube(launch)]
+fn byte_dots(a: &[i32], b: &[i32], c: &[i32], out: &mut [i32]) {
+    let unit = ABSOLUTE_POS;
+    out[unit] = dp4a(a[unit], b[unit], c[unit]);
+}
+
+#[cfg(feature = "nvptx")]
+pub(crate) fn byte_dots_kernel() -> impl CubeKernel {
+    let settings = KernelSettings::new(
+        *CubeDim::new_1d(32),
+        ExecutionMode::Unchecked,
+        AddressType::U32,
+    );
+    byte_dots::ByteDots::new(
+        settings,
+        device_properties(32),
+        Arc::new(TargetProperties::default()),
+        BufferCompilationArg { inplace: None },
+        BufferCompilationArg { inplace: None },
+        BufferCompilationArg { inplace: None },
+        BufferCompilationArg { inplace: None },
+    )
+}
+
 /// A word read as four `e2m1x2` and cast to eight `f16`, then the eight cast back: what a reader
 /// of a packed fp4 weight does.
 #[cfg(any(feature = "nvptx", feature = "amdgpu"))]

@@ -25,6 +25,15 @@ fn a_byte_permute_is_a_prmt() {
     assert_eq!(ptx.matches("prmt.b32").count(), 2, "{ptx}");
 }
 
+/// From `sm_61` a `dp4a` is the part's own `dp4a.s32.s32`; before it, the byte polyfill.
+#[test]
+fn a_dp4a_is_the_instruction_where_the_part_has_it() {
+    let ptx = ptx_of(crate::shared::offline_kernels::byte_dots_kernel(), 61);
+    assert_eq!(ptx.matches("dp4a.s32.s32").count(), 1, "{ptx}");
+    let ptx = ptx_of(crate::shared::offline_kernels::byte_dots_kernel(), 60);
+    assert!(!ptx.contains("dp4a"), "the byte polyfill:\n{ptx}");
+}
+
 #[test]
 fn a_1d_cube_reads_only_the_x_thread_id() {
     let ptx = ptx_of(scale_kernel(AddressType::U32), 60);

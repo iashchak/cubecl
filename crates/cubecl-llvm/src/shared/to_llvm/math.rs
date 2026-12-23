@@ -273,6 +273,25 @@ macro_rules! lower_int_bin_arith {
     };
 }
 
+/// The `dp4a` the polyfill pass left for the target (`polyfill::math::native_dp4a`): NVPTX's
+/// `dp4a.s32.s32`.
+#[op_interface_impl]
+impl ToLLVMDialect for Dp4aOp {
+    fn rewrite(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        _operands_info: &OperandsInfo,
+    ) -> Result<()> {
+        let (a, b, c) = (self.a(ctx), self.b(ctx), self.c(ctx));
+        let ty = i32_ty(ctx);
+        let op = call_op(ctx, "llvm.nvvm.idp4a.s.s", ty, vec![a, b, c]);
+        rewriter.insert_op(ctx, &op);
+        rewriter.replace_operation_with_values(ctx, self.get_operation(), vec![op.get_result(ctx)]);
+        Ok(())
+    }
+}
+
 /// A divisor SCEV cannot prove non-zero keeps LSR from reducing any address derived from it.
 fn insert_umax_one(
     ctx: &mut Context,

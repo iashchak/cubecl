@@ -27,6 +27,10 @@ use cubecl_core::{
 
 #[op_interface_impl]
 impl LowerOp for Dp4aOp {
+    fn should_lower(&self, ctx: &Context) -> bool {
+        !native_dp4a(self, ctx)
+    }
+
     fn lower(&self, scope: &Scope) -> Vec<Value> {
         let ctx = scope.ctx();
         vec![expand_dp4a_polyfill(
@@ -36,6 +40,27 @@ impl LowerOp for Dp4aOp {
             self.c(ctx),
         )]
     }
+}
+
+/// Whether `op` is left for the target's own instruction instead of the byte polyfill: a scalar
+/// `dp4a` on NVPTX from `sm_61`, which is PTX's `dp4a.s32.s32`.
+#[cfg(feature = "nvptx")]
+pub(crate) fn native_dp4a(op: &Dp4aOp, ctx: &Context) -> bool {
+    use cubecl_core::ir::nvidia::SmArch;
+
+    ctx.target() == LlvmTarget::Nvptx
+        && ctx
+            .try_aux_ty::<SmArch>()
+            .is_some_and(|arch| arch.version() >= 61)
+        && [op.a(ctx), op.b(ctx), op.c(ctx)]
+            .into_iter()
+            .all(|value| value.vector_size(ctx) == 1)
+}
+
+/// Without the NVPTX target every `dp4a` is the byte polyfill.
+#[cfg(not(feature = "nvptx"))]
+pub(crate) fn native_dp4a(_op: &Dp4aOp, _ctx: &Context) -> bool {
+    false
 }
 
 #[op_interface_impl]
