@@ -45,6 +45,16 @@ fn cuda_root() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("CUDA_PATH") {
         return Some(PathBuf::from(path));
     }
+    // An application shipped without a CUDA toolkit can carry `nvvm/libdevice/` beside its
+    // executable.
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.join("nvvm").join("libdevice").is_dir())
+    {
+        return Some(dir);
+    }
     CUDA_ROOTS
         .into_iter()
         .map(Path::new)
@@ -58,7 +68,8 @@ pub unsafe fn link_libdevice(module: LLVMModuleRef) -> Result<(), String> {
     let path = libdevice_path().ok_or_else(|| {
         "libdevice.10.bc was not found: the kernel calls a math function NVPTX has no \
          instruction for, and the CUDA toolkit is where the implementation lives. Set CUDA_PATH \
-         to a toolkit containing nvvm/libdevice/libdevice.10.bc."
+         to a toolkit containing nvvm/libdevice/libdevice.10.bc, or ship nvvm/libdevice/ next \
+         to the executable."
             .to_string()
     })?;
     let bitcode = read_library(&path)?;
